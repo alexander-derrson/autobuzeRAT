@@ -2316,6 +2316,9 @@ const VEHICLE_HISTORY_MS = 24 * 60 * 60 * 1000;
 
 let vehicleHistory = loadVehicleHistory();
 
+// Old duplicate store, no longer used
+try { localStorage.removeItem("ratTracker.lastSeen.v1"); } catch (error) { /* ignore */ }
+
 
 function loadVehicleHistory() {
 
@@ -2472,101 +2475,6 @@ function formatAgo(timestamp, now) {
 }
 
 
-// ---------------- all-time "last seen" ----------------
-// Used by the "Last seen, 24h" section: remembered in this browser
-// (localStorage), updated on every refresh. Vehicles removed from
-// data/vehicles.json are dropped from it.
-
-const LAST_SEEN_KEY = "ratTracker.lastSeen.v1";
-
-let lastSeenLocal = loadLastSeenLocal();
-
-// Vehicles passed to the last renderVehicleList() call (for re-renders)
-let lastListVehicles = [];
-
-
-function loadLastSeenLocal() {
-
-  try {
-
-    const stored = JSON.parse(
-      localStorage.getItem(LAST_SEEN_KEY) ?? "{}"
-    );
-
-    const result = {};
-
-    Object.entries(stored ?? {}).forEach(([key, entry]) => {
-
-      if (entry && Number.isFinite(entry.t)) {
-        result[key] = { t: entry.t, routeId: entry.routeId ?? null };
-      }
-    });
-
-    return result;
-
-  } catch (error) {
-
-    return {};
-  }
-}
-
-
-function saveLastSeenLocal() {
-
-  try {
-    localStorage.setItem(LAST_SEEN_KEY, JSON.stringify(lastSeenLocal));
-  } catch (error) {
-    // Storage unavailable: kept in memory only
-  }
-}
-
-
-// Called after every fetch with ALL vehicles of the feed
-function recordLastSeen(vehicles) {
-
-  const now = Date.now();
-
-  vehicles.forEach(vehicle => {
-
-    const parsed = Date.parse(vehicle.lastUpdated);
-    const key = vehicleKeyOf(vehicle);
-
-    lastSeenLocal[key] = {
-      routeId: vehicle.routeId ?? null,
-      t: Math.max(
-        lastSeenLocal[key]?.t ?? 0,
-        Number.isFinite(parsed) ? parsed : now
-      )
-    };
-  });
-
-  // Forget vehicles that were removed from vehicles.json
-  const knownKeys = new Set(
-    Object.keys(VEHICLES[OPERATOR] ?? {}).map(label => `${OPERATOR}-${label}`)
-  );
-
-  Object.keys(lastSeenLocal).forEach(key => {
-
-    if (!knownKeys.has(key)) {
-      delete lastSeenLocal[key];
-    }
-  });
-
-  saveLastSeenLocal();
-}
-
-
-function getLastSeen(operator, label) {
-
-  const local = lastSeenLocal[`${operator}-${label}`];
-
-  return {
-    t: Number.isFinite(local?.t) ? local.t : null,
-    routeId: local?.routeId ?? null
-  };
-}
-
-
 // ---------------- rendering ----------------
 
 function vehicleTypeIcon(type) {
@@ -2716,7 +2624,7 @@ function listRoute() {
 
 
 // Vehicles seen in the last 24 h that are not in the feed right now.
-// Source: this browser's history. Sorted by vehicle number, like "Active vehicles".
+// Source: this browser's history (vehicleHistory). Sorted by vehicle number, like "Active vehicles".
 function buildLastSeenRows(now) {
 
   const inFeed = new Set(allVehicles.map(vehicleKeyOf));
@@ -2730,27 +2638,6 @@ function buildLastSeenRows(now) {
       routeId: entry.routeId ?? null,
       t: entry.t
     });
-  });
-
-  Object.keys(VEHICLES[OPERATOR] ?? {}).forEach(label => {
-
-    const seen = getLastSeen(OPERATOR, label);
-
-    if (!seen.t) {
-      return;
-    }
-
-    const key = `${OPERATOR}-${label}`;
-    const previous = entries.get(key);
-
-    if (!previous || seen.t > previous.t) {
-      entries.set(key, {
-        operator: OPERATOR,
-        label,
-        routeId: seen.routeId ?? previous?.routeId ?? null,
-        t: seen.t
-      });
-    }
   });
 
   return [...entries.entries()]
@@ -2791,8 +2678,6 @@ function renderVehicleList(activeVehicles) {
   if (!list) {
     return;
   }
-
-  lastListVehicles = activeVehicles;
 
   const now = Date.now();
 
@@ -3425,7 +3310,6 @@ async function updateVehicles() {
       allVehicles.map(normalizeVehicle);
 
     recordVehicleHistory(allVehicles);
-    recordLastSeen(allVehicles);
 
     updateRouteFilter();
 

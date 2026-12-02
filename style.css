@@ -410,18 +410,8 @@ main {
   margin: 0 0 12px;
 }
 
-.vehicle-menu .vehicle-tabs {
-  padding: 0 16px;
-}
-
 .vehicle-tab.selected {
   background: #1d4ed8;
   border-color: #1d4ed8;
   color: #fff;
-}
-
-.vehicle-tab-count {
-  margin-left: 4px;
-  font-weight: normal;
-  opacity: 0.7;
 }
