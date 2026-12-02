@@ -67,7 +67,7 @@ let transportDataPromise = null;
 // MAP
 // ============================================================
 
-const map = L.map("map", { preferCanvas: true }).setView(
+const map = L.map("map").setView(
   [44.321, 23.800],
   13
 );
