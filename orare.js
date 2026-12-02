@@ -888,18 +888,9 @@ function renderExtra(line) {
   const sections = buildSections(line);
   const now = bucharestParts(Date.now());
 
-  const types = [
-    { key: "weekday", label: "Luni – Vineri" },
-    { key: "saturday", label: "Sâmbătă" },
-    { key: "sunday", label: "Duminică" },
-    { key: "holiday", label: "Sărbători" }
-  ];
+  const types = DAY_TYPES;
 
-  let day = HOLIDAYS.includes(now.date)
-    ? "holiday"
-    : now.weekday === "Sat" ? "saturday"
-    : now.weekday === "Sun" ? "sunday"
-    : "weekday";
+  let day = dayTypeOf(now.date, now.weekday);
 
   content.innerHTML = `
     ${lineHeader(line, lineSubtitle(line))}

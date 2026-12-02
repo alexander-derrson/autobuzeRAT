@@ -67,7 +67,7 @@ let transportDataPromise = null;
 // MAP
 // ============================================================
 
-const map = L.map("map").setView(
+const map = L.map("map", { preferCanvas: true }).setView(
   [44.321, 23.800],
   13
 );
@@ -163,6 +163,19 @@ async function loadLocalData() {
 // ENRICH VEHICLE DATA
 // ============================================================
 
+const warnedOnce = new Set();
+
+function warnOnce(key, ...args) {
+
+  if (warnedOnce.has(key)) {
+    return;
+  }
+
+  warnedOnce.add(key);
+  console.warn(...args);
+}
+
+
 function enrichVehicle(vehicle) {
 
   const operatorRoutes =
@@ -179,25 +192,23 @@ function enrichVehicle(vehicle) {
       String(vehicle.label)
     ];
 
-  // Debug information
+  // Debug information (once per case, not on every 10 s poll)
   if (
     !routeInfo &&
     !ROUTE_META[vehicle.operator]?.[String(vehicle.routeId)]
   ) {
-    console.warn(
-      "Route not found:",
-      {
-        operator: vehicle.operator,
-        routeId: vehicle.routeId,
-        availableRoutes: operatorRoutes
-          ? Object.keys(operatorRoutes)
-          : "NO OPERATOR FOUND"
-      }
-    );
+    warnOnce(`route|${vehicle.operator}|${vehicle.routeId}`, "Route not found:", {
+      operator: vehicle.operator,
+      routeId: vehicle.routeId,
+      availableRoutes: operatorRoutes
+        ? Object.keys(operatorRoutes)
+        : "NO OPERATOR FOUND"
+    });
   }
 
   if (!directionName) {
-    console.warn(
+    warnOnce(
+      `dir|${vehicle.operator}|${vehicle.routeId}|${vehicle.direction}`,
       "Direction not found:",
       {
         operator: vehicle.operator,
@@ -264,7 +275,7 @@ function normalizeLabel(label) {
 
 async function fetchFromAPI(api) {
 
-  const response = await fetch(api.url);
+  const response = await fetch(api.url, { signal: AbortSignal.timeout(8000) });
 
   if (!response.ok) {
     throw new Error(
@@ -325,6 +336,12 @@ async function fetchVehicles() {
     }
   });
 
+  // Every API failed: keep what is on the map and show the error,
+  // instead of treating it as "no vehicles are running"
+  if (results.every(result => result.status === "rejected")) {
+    throw results[0].reason;
+  }
+
   return vehicles.map(enrichVehicle);
 }
 
@@ -353,33 +370,6 @@ function getLongitude(vehicle) {
     vehicle.lon ??
     vehicle.position?.longitude ??
     vehicle.position?.lng ??
-    null
-  );
-}
-
-
-// ============================================================
-// GET VEHICLE ID
-// ============================================================
-
-function getVehicleId(vehicle) {
-
-  return (
-    vehicle.label ??
-    null
-  );
-}
-
-
-// ============================================================
-// GET ROUTE ID
-// ============================================================
-
-function getRouteId(vehicle) {
-
-  return (
-    vehicle.routeId ??
-    vehicle.route_id ??
     null
   );
 }
@@ -810,9 +800,7 @@ function mergeExtraData() {
 
 
 // Date / weekday / minutes since midnight in Craiova (Bucharest time)
-function getBucharestNow(nowMs) {
-
-  const parts = new Intl.DateTimeFormat("en-GB", {
+const BUCHAREST_PARTS = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Europe/Bucharest",
     year: "numeric",
     month: "2-digit",
@@ -822,7 +810,11 @@ function getBucharestNow(nowMs) {
     minute: "2-digit",
     second: "2-digit",
     hourCycle: "h23"
-  }).formatToParts(new Date(nowMs));
+});
+
+function getBucharestNow(nowMs) {
+
+  const parts = BUCHAREST_PARTS.formatToParts(new Date(nowMs));
 
   const get = type => parts.find(part => part.type === type)?.value;
 
@@ -1142,10 +1134,7 @@ function formatArrival(vehicle, stopsAway) {
       (arrival.getTime() - Date.now()) / 60000
     );
 
-    const time = arrival.toLocaleTimeString("ro-RO", {
-      hour: "2-digit",
-      minute: "2-digit"
-    });
+    const time = formatClock(arrival.getTime());
 
     return minutes <= 0
       ? `${time} (acum)`
@@ -2085,10 +2074,7 @@ function createPopup(vehicle) {
       const arrival = new Date(vehicle.nextStopArrival);
 
       if (!Number.isNaN(arrival.getTime())) {
-        nextStopText += ` (${arrival.toLocaleTimeString("ro-RO", {
-          hour: "2-digit",
-          minute: "2-digit"
-        })})`;
+        nextStopText += ` (${formatClock(arrival.getTime())})`;
       }
     }
 
@@ -2105,22 +2091,22 @@ function createPopup(vehicle) {
 
       <p>
         <strong>Operator:</strong>
-        ${vehicle.operatorName}
+        ${escapeHtml(vehicle.operatorName)}
       </p>
 
       <p>
         <strong>Vehicul:</strong>
-        ${vehicle.label}
+        ${escapeHtml(vehicle.label)}
       </p>
 
       <p>
         <strong>Model:</strong>
-        ${vehicle.model}
+        ${escapeHtml(vehicle.model)}
       </p>
 
       <p>
         <strong>Linia:</strong>
-        ${vehicle.routeIndicative}
+        ${escapeHtml(vehicle.routeIndicative)}
       </p>
 
       <p>
@@ -2231,12 +2217,21 @@ function updateMarker(vehicle) {
 
   if (markers[vehicleKey]) {
 
-    markers[vehicleKey]
-      .setLatLng(position)
-      .setIcon(getIcon(vehicle))
-      .setPopupContent(
-        createPopup(vehicle)
-      );
+    const existing = markers[vehicleKey];
+    const icon = getIcon(vehicle);
+
+    existing._vehicle = vehicle;
+    existing.setLatLng(position);
+
+    // setIcon() rebuilds the <img>: only do it when the type changes
+    if (existing.options.icon !== icon) {
+      existing.setIcon(icon);
+    }
+
+    // The popup text is built when it opens; refresh it only while open
+    if (existing.isPopupOpen()) {
+      existing.getPopup().update();
+    }
 
     return;
   }
@@ -2246,11 +2241,12 @@ function updateMarker(vehicle) {
   // New marker
   // ----------------------------------------------------------
 
-  const marker = L.marker(position, { icon: getIcon(vehicle) }).addTo(map);
+  const marker = L.marker(position, { icon: getIcon(vehicle) });
 
-  marker.bindPopup(
-    createPopup(vehicle)
-  );
+  marker._vehicle = vehicle;
+
+  // Built each time the popup opens, from the latest data of the vehicle
+  marker.bindPopup(() => createPopup(marker._vehicle));
 
   // Popup opened (by clicking the vehicle or from the vehicle list):
   // draw its route and show only the vehicles of its line.
@@ -2477,19 +2473,13 @@ function formatAgo(timestamp, now) {
 
 
 // ---------------- all-time "last seen" ----------------
-// Used by the "Last seen, 24h" section. Two sources are merged (newest wins):
-//  1. this browser (localStorage), updated on every refresh
-//  2. data/lastseen.json, written by collector.js running on a server, so
-//     vehicles are also pinged when nobody has the website open
-// Vehicles removed from data/vehicles.json are dropped from lastseen.json.
+// Used by the "Last seen, 24h" section: remembered in this browser
+// (localStorage), updated on every refresh. Vehicles removed from
+// data/vehicles.json are dropped from it.
 
 const LAST_SEEN_KEY = "ratTracker.lastSeen.v1";
-const LAST_SEEN_URL = "data/lastseen.json";
-const LAST_SEEN_REFRESH_MS = 60000;
 
 let lastSeenLocal = loadLastSeenLocal();
-let lastSeenServer = {};
-let lastSeenServerTime = 0;
 
 // Vehicles passed to the last renderVehicleList() call (for re-renders)
 let lastListVehicles = [];
@@ -2551,13 +2541,13 @@ function recordLastSeen(vehicles) {
   });
 
   // Forget vehicles that were removed from vehicles.json
+  const knownKeys = new Set(
+    Object.keys(VEHICLES[OPERATOR] ?? {}).map(label => `${OPERATOR}-${label}`)
+  );
+
   Object.keys(lastSeenLocal).forEach(key => {
 
-    const known = Object.keys(VEHICLES[OPERATOR] ?? {}).some(
-      label => `${OPERATOR}-${label}` === key
-    );
-
-    if (!known) {
+    if (!knownKeys.has(key)) {
       delete lastSeenLocal[key];
     }
   });
@@ -2566,52 +2556,13 @@ function recordLastSeen(vehicles) {
 }
 
 
-async function refreshServerLastSeen(force = false) {
-
-  if (!force && Date.now() - lastSeenServerTime < LAST_SEEN_REFRESH_MS) {
-    return;
-  }
-
-  lastSeenServerTime = Date.now();
-
-  try {
-
-    const response = await fetch(
-      `${LAST_SEEN_URL}?_=${Date.now()}`,
-      { cache: "no-store" }
-    );
-
-    // No collector set up (yet): the browser's own record is used
-    if (!response.ok) {
-      return;
-    }
-
-    const data = await response.json();
-
-    lastSeenServer = data && typeof data === "object" ? data : {};
-
-    renderVehicleList(lastListVehicles);
-
-  } catch (error) {
-
-    // Missing or invalid file: ignore
-  }
-}
-
-
 function getLastSeen(operator, label) {
 
   const local = lastSeenLocal[`${operator}-${label}`];
-  const server = lastSeenServer?.[operator]?.[String(label)];
-
-  const t = Math.max(
-    Number.isFinite(local?.t) ? local.t : 0,
-    Number.isFinite(Number(server?.t)) ? Number(server.t) : 0
-  );
 
   return {
-    t: t > 0 ? t : null,
-    routeId: local?.routeId ?? server?.routeId ?? null
+    t: Number.isFinite(local?.t) ? local.t : null,
+    routeId: local?.routeId ?? null
   };
 }
 
@@ -2765,8 +2716,7 @@ function listRoute() {
 
 
 // Vehicles seen in the last 24 h that are not in the feed right now.
-// Sources (newest time wins): this browser's history and data/lastseen.json
-// from collector.js. Sorted by vehicle number, like "Active vehicles".
+// Source: this browser's history. Sorted by vehicle number, like "Active vehicles".
 function buildLastSeenRows(now) {
 
   const inFeed = new Set(allVehicles.map(vehicleKeyOf));
@@ -3449,15 +3399,22 @@ function updateStatus(vehicles) {
 // UPDATE EVERYTHING
 // ============================================================
 
+let updatingVehicles = false;
+
 async function updateVehicles() {
+
+  // A slow response must not overlap the next poll or a manual refresh
+  if (updatingVehicles) {
+    return;
+  }
+
+  updatingVehicles = true;
 
   const status =
     document.getElementById("status");
 
-
   status.textContent =
     "Updating...";
-
 
   try {
 
@@ -3467,11 +3424,8 @@ async function updateVehicles() {
     allVehicles =
       allVehicles.map(normalizeVehicle);
 
-
     recordVehicleHistory(allVehicles);
     recordLastSeen(allVehicles);
-
-    refreshServerLastSeen();
 
     updateRouteFilter();
 
@@ -3481,18 +3435,16 @@ async function updateVehicles() {
 
     refreshOpenStopPopup();
 
-
-    console.log(
-      "Vehicles:",
-      allVehicles
-    );
-
   } catch (error) {
 
     console.error(error);
 
     status.textContent =
       `Error updating vehicles: ${error.message}`;
+
+  } finally {
+
+    updatingVehicles = false;
   }
 }
 
@@ -3566,11 +3518,19 @@ async function startApp() {
     await updateVehicles();
 
 
-    // Refresh every 10 seconds
-    setInterval(
-      updateVehicles,
-      10000
-    );
+    // Refresh every 10 seconds, but not while the tab is in the background
+    setInterval(() => {
+      if (!document.hidden) {
+        updateVehicles();
+      }
+    }, 10000);
+
+    // Catch up right away when the tab comes back
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        updateVehicles();
+      }
+    });
 
 
   } catch (error) {
